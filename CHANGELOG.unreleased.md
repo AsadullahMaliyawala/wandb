@@ -36,4 +36,4 @@ Section headings should be at level 3 (e.g. `### Added`).
 - Fixed `run.log()` modifying dicts nested in the logged dict: nested media and DataFrames were replaced with their serialized form, and nested custom charts were removed (@dmitryduev in https://github.com/wandb/wandb/pull/13517)
 - `Registry.save()` no longer saves other staged changes when a rename is rejected, such as when the name is already taken (@gdecarvalhovaz-lgtm in https://github.com/wandb/wandb/pull/13376)
 - A live run keeps attempting to upload run data during temporary W&B server outages. This feature requires server version >=0.88.0 (@guanw in https://github.com/wandb/wandb/pull/13461)
-- `wandb.data_types.Bokeh` can log a `bokeh.document.Document` directly (@domphan-wandb in https://github.com/wandb/wandb/pull/13444)
+- Passing a `bokeh.document.Document` to `wandb.data_types.Bokeh` now creates the media file needed for logging (@domphan-wandb in https://github.com/wandb/wandb/pull/13444)
