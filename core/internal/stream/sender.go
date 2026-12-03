@@ -508,6 +508,7 @@ func (s *Sender) startFileStreamAfterRunInit() {
 			runPath.RunID,
 			upserter.SegmentID(),
 			upserter.FileStreamOffsets(),
+			nil,
 		)
 	})
 }
