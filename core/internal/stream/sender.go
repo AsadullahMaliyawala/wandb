@@ -508,7 +508,7 @@ func (s *Sender) startFileStreamAfterRunInit() {
 			runPath.RunID,
 			upserter.SegmentID(),
 			upserter.FileStreamOffsets(),
-			nil,
+			s.runfilesUploader,
 		)
 	})
 }
@@ -719,6 +719,9 @@ func (s *Sender) finishRunSync(
 		} else {
 			s.fileStream.FinishWithExit(exitRecord.ExitCode)
 		}
+	}
+	if s.runfilesUploader != nil {
+		s.runfilesUploader.WaitForCleanup()
 	}
 	s.stats.RecordFinish(context.Background())
 
