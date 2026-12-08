@@ -162,6 +162,7 @@ class _CESWritePayloads:
     rows: list[pb.EvalTableRow]
     upload_media_paths: list[str]
     media_cells_examined: int
+    class_labels: _media_ces.ClassLabelAccumulator
 
 
 def _encode_rows(
@@ -359,6 +360,9 @@ class CESWriter:
         ):
             response = bound_run.run._upload_eval_table(request)
 
+        # Only accepted rows establish the class names used by later tables.
+        write_payloads.class_labels.flush(bound_run.run)
+
         _logger.debug(
             "CES EvalTable recorded evaluation_version_id=%s",
             response.evaluation_version_id,
@@ -498,13 +502,13 @@ class CESWriter:
             dataset_fields=dataset_fields,
             scorers=scorers,
         )
-        class_label_accumulator.flush(bound_run.run)
         return _CESWritePayloads(
             dataset_fields=dataset_fields,
             scorers=scorers,
             rows=encoded_rows,
             upload_media_paths=list(upload_media_paths),
             media_cells_examined=media_cells_examined,
+            class_labels=class_label_accumulator,
         )
 
     def _normalize_row_input_or_output_values(

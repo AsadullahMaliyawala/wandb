@@ -753,12 +753,20 @@ def test_ces_eval_table_revalidates_mutated_image_list(deliver_upload_eval_table
     deliver_upload_eval_table.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("count", "caption_bytes", "error", "expected_uploads"),
+    [
+        pytest.param(129, 0, "at most 128", 0, id="item-limit"),
+        pytest.param(2, 1_800_000, "must be under 3500000", 1, id="descriptor-limit"),
+    ],
+)
 def test_ces_eval_table_can_retry_an_oversized_image_list_with_new_overlay_labels(
-    deliver_upload_eval_table, run
+    deliver_upload_eval_table, run, count, caption_bytes, error, expected_uploads
 ):
-    def image_with_mask(label):
+    def image_with_mask(label, caption=""):
         return wandb.Image(
             np.zeros((2, 2, 3), dtype=np.uint8),
+            caption=caption,
             masks={
                 "prediction": {
                     "mask_data": np.ones((2, 2), dtype=np.uint8),
@@ -767,18 +775,26 @@ def test_ces_eval_table_can_retry_an_oversized_image_list_with_new_overlay_label
             },
         )
 
+    overlay_key = "eval/inputs/images_wandb_delimeter_prediction"
+    established_labels = {0: "established"}
+    run._add_singleton("mask/class_labels", overlay_key, established_labels)
+
     oversized = wandb.EvalTable(
-        input_columns=["images"], data=[[[image_with_mask("rejected")] * 129]]
+        input_columns=["images"],
+        data=[[[image_with_mask("rejected", "a" * caption_bytes)] * count]],
     )
-    # Simulate wandb-core's rejection if an oversized list reaches it.
     wait_or = deliver_upload_eval_table.return_value.wait_or
-    wait_or.side_effect = [
-        _upload_error(
-            bpb.ErrorInfo.USAGE, "image list has 129 items, must have at most 128"
-        )
-    ]
-    with pytest.raises(UsageError, match=r"at most 128\b"):
+    wait_or.side_effect = [_upload_error(bpb.ErrorInfo.USAGE, error)]
+    with pytest.raises(UsageError, match=error):
         run.log({"eval": oversized})
+
+    mask_labels = run._config["_wandb"]["mask/class_labels"]
+    assert mask_labels[overlay_key]["value"] == established_labels
+    assert deliver_upload_eval_table.call_count == expected_uploads
+    if expected_uploads:
+        [failed_request] = _sent(deliver_upload_eval_table)
+        descriptor = failed_request.rows[0].input.values[0].wandb_media_json
+        assert len(descriptor) > 3_500_000
 
     wait_or.side_effect = None
     retry = wandb.EvalTable(
@@ -786,11 +802,11 @@ def test_ces_eval_table_can_retry_an_oversized_image_list_with_new_overlay_label
     )
     run.log({"eval": retry})
 
-    overlay_key = "eval/inputs/images_wandb_delimeter_prediction"
     assert run._config["_wandb"]["mask/class_labels"][overlay_key]["value"] == {
-        1: "accepted"
+        0: "established",
+        1: "accepted",
     }
-    [request] = _sent(deliver_upload_eval_table)
+    request = _sent(deliver_upload_eval_table)[-1]
     assert len(_rows(request)[0]["input"]["images"]["items"]) == 128
 
 
