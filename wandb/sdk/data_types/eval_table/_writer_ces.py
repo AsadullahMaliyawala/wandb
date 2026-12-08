@@ -45,6 +45,7 @@ _MAX_DATASET_FIELDS = 10_000
 _MAX_DATASET_FIELD_NAME_LENGTH = 512
 _MAX_EVAL_TABLE_NAME_LENGTH = 256
 _MAX_EXAMPLE_KEY_LENGTH = 2048
+_MAX_IMAGES_PER_CELL = 128
 # Fails fast on runaway tables.
 _MAX_ROWS_PER_TABLE = 10_000
 _MAX_SCORERS = 256
@@ -605,6 +606,11 @@ class CESWriter:
         Adds the run files that the media references to `upload_media_paths`.
         """
         if isinstance(value, list):
+            if len(value) > _MAX_IMAGES_PER_CELL:
+                raise UsageError(
+                    f"CES EvalTable column {column!r} supports at most "
+                    f"{_MAX_IMAGES_PER_CELL} images per cell, got {len(value)}."
+                )
             # Table retains the caller's list after add_data().
             self.validate_cell_value(value, column)
 

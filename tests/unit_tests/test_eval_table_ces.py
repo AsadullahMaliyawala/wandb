@@ -645,12 +645,54 @@ def test_ces_eval_table_sends_image_lists_in_order(deliver_upload_eval_table, ru
     assert null["output"]["generated"] is None
 
 
+@pytest.mark.parametrize("scalar", [np.float32, np.float64])
+@pytest.mark.parametrize("explicit_dtype", [False, True], ids=["inferred", "explicit"])
+@pytest.mark.parametrize("use_dataframe", [False, True], ids=["rows", "dataframe"])
+def test_ces_eval_table_accepts_numpy_nan_in_image_lists(
+    deliver_upload_eval_table, run, scalar, explicit_dtype, use_dataframe
+):
+    nan = scalar("nan")
+    image = wandb.Image(np.zeros((2, 2, 3), dtype=np.uint8), caption="example")
+    dtype = [[wandb.Image]] if explicit_dtype else None
+    if use_dataframe:
+        pd = pytest.importorskip("pandas")
+        dataframe = pd.DataFrame({"images": pd.Series([nan, [image]], dtype=object)})
+        table = wandb.EvalTable(dataframe=dataframe, dtype=dtype)
+    else:
+        table = wandb.EvalTable(
+            columns=["images"], data=[[nan], [[image]]], dtype=dtype
+        )
+
+    run.log({"image_lists": table})
+
+    [request] = _sent(deliver_upload_eval_table)
+    assert request.dataset_fields[0].wandb_media_type == "image-list"
+    missing, populated = _rows(request)
+    assert missing["output"]["images"] is None
+    assert populated["output"]["images"]["items"][0]["caption"] == "example"
+
+
+def test_ces_eval_table_adds_image_list_column_with_numpy_nan(
+    deliver_upload_eval_table, run
+):
+    image = wandb.Image(np.zeros((2, 2, 3), dtype=np.uint8))
+    table = wandb.EvalTable(columns=["id"], data=[[1], [2]])
+    table.add_column("images", [np.float32("nan"), [image]], optional=True)
+
+    run.log({"image_lists": table})
+
+    [request] = _sent(deliver_upload_eval_table)
+    assert request.dataset_fields[1].wandb_media_type == "image-list"
+    assert _rows(request)[0]["output"]["images"] is None
+
+
 @pytest.mark.parametrize(
     ("cell", "expected"),
     [
         ([], {"_type": "image-list", "items": []}),
         (None, None),
         (float("nan"), None),
+        pytest.param(np.float32("nan"), None, id="numpy_nan"),
     ],
 )
 def test_ces_eval_table_uses_image_list_dtype_for_empty_column(
@@ -709,6 +751,47 @@ def test_ces_eval_table_revalidates_mutated_image_list(deliver_upload_eval_table
         run.log({"invalid_lists": table})
 
     deliver_upload_eval_table.assert_not_called()
+
+
+def test_ces_eval_table_can_retry_an_oversized_image_list_with_new_overlay_labels(
+    deliver_upload_eval_table, run
+):
+    def image_with_mask(label):
+        return wandb.Image(
+            np.zeros((2, 2, 3), dtype=np.uint8),
+            masks={
+                "prediction": {
+                    "mask_data": np.ones((2, 2), dtype=np.uint8),
+                    "class_labels": {1: label},
+                }
+            },
+        )
+
+    oversized = wandb.EvalTable(
+        input_columns=["images"], data=[[[image_with_mask("rejected")] * 129]]
+    )
+    # Simulate wandb-core's rejection if an oversized list reaches it.
+    wait_or = deliver_upload_eval_table.return_value.wait_or
+    wait_or.side_effect = [
+        _upload_error(
+            bpb.ErrorInfo.USAGE, "image list has 129 items, must have at most 128"
+        )
+    ]
+    with pytest.raises(UsageError, match=r"at most 128\b"):
+        run.log({"eval": oversized})
+
+    wait_or.side_effect = None
+    retry = wandb.EvalTable(
+        input_columns=["images"], data=[[[image_with_mask("accepted")] * 128]]
+    )
+    run.log({"eval": retry})
+
+    overlay_key = "eval/inputs/images_wandb_delimeter_prediction"
+    assert run._config["_wandb"]["mask/class_labels"][overlay_key]["value"] == {
+        1: "accepted"
+    }
+    [request] = _sent(deliver_upload_eval_table)
+    assert len(_rows(request)[0]["input"]["images"]["items"]) == 128
 
 
 @pytest.mark.parametrize("mode", ["stub", "raise"])
@@ -864,10 +947,15 @@ def test_ces_eval_table_classifies_integer_valued_floats_as_numbers(
     ]
 
 
-def test_ces_eval_table_serializes_nan_as_typed_null(deliver_upload_eval_table, run):
+@pytest.mark.parametrize(
+    "nan", [float("nan"), np.float32("nan")], ids=["float", "numpy"]
+)
+def test_ces_eval_table_serializes_nan_as_typed_null(
+    deliver_upload_eval_table, run, nan
+):
     et = wandb.EvalTable(
         columns=["value"],
-        data=[[float("nan")]],
+        data=[[nan]],
         output_columns=["value"],
         backend="ces",
     )

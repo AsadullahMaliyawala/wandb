@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import numbers
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -289,8 +290,10 @@ class EvalTable(Table):
     @override
     def add_data(self, *data: Any) -> None:
         if len(data) == len(self.columns):
-            for col, val in zip(self.columns, data, strict=True):
-                self._writer.validate_cell_value(val, col)
+            data = tuple(
+                self._prepare_cell_value(value, column)
+                for column, value in zip(self.columns, data, strict=True)
+            )
 
         super().add_data(*data)
 
@@ -302,10 +305,22 @@ class EvalTable(Table):
         optional: bool = False,
     ) -> None:
         if isinstance(data, list) or wandb.util.is_numpy_array(data):
-            for val in data:
-                self._writer.validate_cell_value(val, name)
+            data = [self._prepare_cell_value(value, name) for value in data]
 
         super().add_column(name, data, optional=optional)
+
+    def _prepare_cell_value(self, value: Any, column: ColumnKey) -> Any:
+        self._writer.validate_cell_value(value, column)
+        numpy = wandb.util.np
+        if (
+            self._backend == "ces"
+            and numpy is not None
+            and isinstance(value, numpy.floating)
+            and math.isnan(value)
+        ):
+            # Table's type inference treats native float NaN as missing.
+            return math.nan
+        return value
 
     def _validate_column_mappings(
         self,
