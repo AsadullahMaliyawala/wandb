@@ -58,7 +58,19 @@ class SummaryDict(metaclass=abc.ABCMeta):
         # this item isn't a nested dict
         return item
 
-    __getattr__ = __getitem__
+    def __getattr__(self, key):
+        # Only called for names that aren't real attributes. Raise
+        # AttributeError (not KeyError) for missing keys so that hasattr(),
+        # getattr() with a default and copy.copy() work as expected.
+        if key.startswith("__") and key.endswith("__"):
+            raise AttributeError(key)
+
+        try:
+            return self[key]
+        except KeyError:
+            raise AttributeError(
+                f"{type(self).__name__!r} object has no attribute {key!r}"
+            ) from None
 
     def __setitem__(self, key, val):
         self.update({key: val})

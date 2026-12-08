@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from typing_extensions import Self
 from wandb.sdk import Summary
 
@@ -91,6 +93,24 @@ def test_iter_and_contains():
     assert "a" in s
     assert "b" not in s
     assert "_wandb" not in s
+
+
+def test_missing_attribute_raises_attribute_error():
+    s, _ = create_summary_and_mock({"a": 1, "nested": {"b": 2}})
+
+    assert not hasattr(s, "missing")
+    assert getattr(s, "missing", None) is None
+    assert not hasattr(s.nested, "missing")
+    with pytest.raises(AttributeError):
+        _ = s.missing
+    with pytest.raises(KeyError):
+        s["missing"]
+
+
+def test_copy():
+    s, _ = create_summary_and_mock({"a": 1})
+
+    assert copy.copy(s).a == 1
 
 
 def test_cb_attrib():
