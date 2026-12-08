@@ -1012,7 +1012,7 @@ def test_ces_eval_table_sends_rich_media(
     [field] = request.dataset_fields
     assert (field.name, field.value_type, field.wandb_media_type) == (
         "media",
-        "json",
+        etpb.EVAL_TABLE_VALUE_TYPE_JSON,
         wandb_type,
     )
     [row] = _rows(request)
