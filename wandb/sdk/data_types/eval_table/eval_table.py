@@ -9,6 +9,7 @@ from typing_extensions import override
 import wandb
 from wandb.errors import UsageError
 from wandb.proto import wandb_internal_pb2 as pb
+from wandb.sdk.data_types import _dtypes
 from wandb.sdk.data_types.eval_table._writer import (
     EvalTableWriter,
     WriteResult,
@@ -38,6 +39,65 @@ def validate_unsupported_media_mode(mode: str) -> None:
         )
 
 
+def _is_numpy_nan(value: Any) -> bool:
+    numpy = wandb.util.np
+    return numpy is not None and isinstance(value, numpy.floating) and math.isnan(value)
+
+
+class _NumberInferredFromNaNs(_dtypes.NumberType):
+    """A numeric column that can still resolve to an image list."""
+
+    @override
+    def assign(self, py_obj: Any = None) -> _dtypes.Type:
+        if _is_numpy_nan(py_obj):
+            return self
+        if isinstance(py_obj, list):
+            return _dtypes.ListType.from_obj(py_obj)
+        return super().assign(py_obj)
+
+    @override
+    def assign_type(self, wb_type: _dtypes.Type) -> _dtypes.Type:
+        return _dtypes.NumberType().assign_type(wb_type)
+
+
+class _CESOptionalColumnType(_dtypes.UnionType):
+    @classmethod
+    def for_dtype(cls, dtype: _dtypes.Type) -> _dtypes.Type:
+        if not isinstance(dtype, _dtypes.UnionType):
+            return dtype
+
+        members = dtype.params["allowed_types"]
+        non_null = [
+            member for member in members if not isinstance(member, _dtypes.NoneType)
+        ]
+        if len(non_null) != 1 or len(members) == 1:
+            return dtype
+
+        [column_type] = non_null
+        if isinstance(column_type, _dtypes.UnknownType):
+            return cls(members)
+        if isinstance(column_type, _dtypes.ListType):
+            element_type = column_type.params["element_type"]
+            if isinstance(element_type, _dtypes.UnknownType) or (
+                element_type.name == wandb.Image._log_type
+            ):
+                return cls(members)
+        return dtype
+
+    @override
+    def assign(self, py_obj: Any = None) -> _dtypes.UnionType | _dtypes.InvalidType:
+        if _is_numpy_nan(py_obj):
+            for member in self.params["allowed_types"]:
+                if isinstance(member, _dtypes.ListType):
+                    return self
+                if isinstance(member, _dtypes.UnknownType):
+                    # Keep the numeric type until a list resolves the column.
+                    return _CESOptionalColumnType(
+                        [_NumberInferredFromNaNs(), _dtypes.NoneType()]
+                    )
+        return super().assign(py_obj)
+
+
 class EvalTable(Table):
     """The EvalTable class provides a new experience analyzing tabular data.
 
@@ -47,8 +107,8 @@ class EvalTable(Table):
     CES input and output columns accept lists of up to 128 `wandb.Image`
     values and preserve their order and duplicates. All-empty or all-null
     image-list columns need an explicit dtype, such as `dtype=[[wandb.Image]]`
-    for a table with one column. A NaN in an image-list column logs as null.
-    Use `None` for missing values in columns containing single images.
+    for a table with one column. NaNs in nullable image-list columns log as
+    null. Use `None` for missing values in columns containing single images.
 
     Note: EvalTable is currently in PREVIEW and still a work-in-progress.
     """
@@ -288,12 +348,21 @@ class EvalTable(Table):
         return self._immutable_write_result is not None
 
     @override
+    def cast(
+        self, col_name: ColumnKey, dtype: Any, optional: bool = False
+    ) -> _dtypes.Type:
+        if self._backend == "ces":
+            column_type = _dtypes.TypeRegistry.type_from_dtype(dtype)
+            if optional:
+                column_type = _dtypes.OptionalType(column_type)
+            return super().cast(col_name, _CESOptionalColumnType.for_dtype(column_type))
+        return super().cast(col_name, dtype, optional=optional)
+
+    @override
     def add_data(self, *data: Any) -> None:
         if len(data) == len(self.columns):
-            data = tuple(
-                self._prepare_cell_value(value, column)
-                for column, value in zip(self.columns, data, strict=True)
-            )
+            for col, val in zip(self.columns, data, strict=True):
+                self._writer.validate_cell_value(val, col)
 
         super().add_data(*data)
 
@@ -305,22 +374,10 @@ class EvalTable(Table):
         optional: bool = False,
     ) -> None:
         if isinstance(data, list) or wandb.util.is_numpy_array(data):
-            data = [self._prepare_cell_value(value, name) for value in data]
+            for val in data:
+                self._writer.validate_cell_value(val, name)
 
         super().add_column(name, data, optional=optional)
-
-    def _prepare_cell_value(self, value: Any, column: ColumnKey) -> Any:
-        self._writer.validate_cell_value(value, column)
-        numpy = wandb.util.np
-        if (
-            self._backend == "ces"
-            and numpy is not None
-            and isinstance(value, numpy.floating)
-            and math.isnan(value)
-        ):
-            # Table's type inference treats native float NaN as missing.
-            return math.nan
-        return value
 
     def _validate_column_mappings(
         self,

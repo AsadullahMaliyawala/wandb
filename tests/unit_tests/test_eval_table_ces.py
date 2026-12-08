@@ -22,7 +22,7 @@ from wandb.proto import wandb_base_pb2 as bpb
 from wandb.proto import wandb_eval_table_pb2 as etpb
 from wandb.proto import wandb_internal_pb2 as pb
 from wandb.sdk.artifacts.artifact_state import ArtifactState
-from wandb.sdk.data_types._dtypes import AnyType
+from wandb.sdk.data_types._dtypes import AnyType, OptionalType
 from wandb.sdk.data_types.base_types.media import Media
 from wandb.sdk.data_types.eval_table import _writer_ces as ces
 
@@ -656,20 +656,23 @@ def test_ces_eval_table_accepts_numpy_nan_in_image_lists(
     dtype = [[wandb.Image]] if explicit_dtype else None
     if use_dataframe:
         pd = pytest.importorskip("pandas")
-        dataframe = pd.DataFrame({"images": pd.Series([nan, [image]], dtype=object)})
+        dataframe = pd.DataFrame(
+            {"images": pd.Series([nan, [image], nan], dtype=object)}
+        )
         table = wandb.EvalTable(dataframe=dataframe, dtype=dtype)
     else:
         table = wandb.EvalTable(
-            columns=["images"], data=[[nan], [[image]]], dtype=dtype
+            columns=["images"], data=[[nan], [[image]], [nan]], dtype=dtype
         )
 
     run.log({"image_lists": table})
 
     [request] = _sent(deliver_upload_eval_table)
     assert request.dataset_fields[0].wandb_media_type == "image-list"
-    missing, populated = _rows(request)
-    assert missing["output"]["images"] is None
+    first, populated, last = _rows(request)
+    assert first["output"]["images"] is None
     assert populated["output"]["images"]["items"][0]["caption"] == "example"
+    assert last["output"]["images"] is None
 
 
 def test_ces_eval_table_adds_image_list_column_with_numpy_nan(
@@ -706,6 +709,36 @@ def test_ces_eval_table_uses_image_list_dtype_for_empty_column(
     [request] = _sent(deliver_upload_eval_table)
     assert request.dataset_fields[0].wandb_media_type == "image-list"
     assert _rows(request)[0]["output"]["images"] == expected
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pytest.param([[[wandb.Image], type(None)]], id="union-dtype"),
+        pytest.param([OptionalType([wandb.Image])], id="optional-type"),
+    ],
+)
+@pytest.mark.parametrize("optional", [False, True])
+def test_ces_eval_table_accepts_numpy_nan_in_nullable_image_list_dtype(
+    deliver_upload_eval_table, run, dtype, optional
+):
+    table = wandb.EvalTable(
+        columns=["images"], data=[[np.float32("nan")]], dtype=dtype, optional=optional
+    )
+    run.log({"image_lists": table})
+
+    [request] = _sent(deliver_upload_eval_table)
+    assert request.dataset_fields[0].wandb_media_type == "image-list"
+    assert _rows(request)[0]["output"]["images"] is None
+
+
+def test_ces_eval_table_retains_numpy_nan_validation_for_mixed_union_dtype():
+    with pytest.raises(TypeError, match="incompatible types"):
+        wandb.EvalTable(
+            columns=["mixed"],
+            data=[[np.float32("nan")]],
+            dtype=[[[wandb.Image], str, type(None)]],
+        )
 
 
 def test_ces_eval_table_requires_image_list_dtype_without_any_images(
@@ -983,6 +1016,42 @@ def test_ces_eval_table_serializes_nan_as_typed_null(
         {"source": "output", "name": "value", "value_type": "number"},
     ]
     assert _rows(request)[0]["output"] == {"value": None}
+
+
+@pytest.mark.parametrize("optional", [False, True], ids=["required", "optional"])
+@pytest.mark.parametrize("method", ["explicit", "inferred", "add_column"])
+def test_ces_eval_table_preserves_numpy_nan_in_numeric_column(
+    deliver_upload_eval_table, run, method, optional
+):
+    nan = np.float32("nan")
+    values = [nan, np.float32(2)]
+    if method == "add_column":
+        table = wandb.EvalTable(columns=["id"], data=[[1], [2]])
+        options = {"optional": True} if optional else {}
+        table.add_column("loss", values, **options)
+    else:
+        table = wandb.EvalTable(
+            columns=["loss"],
+            data=[[value] for value in values],
+            dtype=[float] if method == "explicit" else None,
+            optional=optional,
+        )
+
+    assert table.get_column("loss")[0] is nan
+    run.log({"eval": table})
+
+    [request] = _sent(deliver_upload_eval_table)
+    loss_field = next(field for field in request.dataset_fields if field.name == "loss")
+    assert loss_field.value_type == etpb.EVAL_TABLE_VALUE_TYPE_NUMBER
+    assert [row["output"]["loss"] for row in _rows(request)] == [None, 2.0]
+
+
+def test_ces_eval_table_keeps_inferred_numeric_dtype_after_non_nan_value():
+    table = wandb.EvalTable(columns=["loss"], data=[[np.float32("nan")], [2]])
+    image = wandb.Image(np.zeros((2, 2, 3), dtype=np.uint8))
+
+    with pytest.raises(TypeError, match="incompatible types"):
+        table.add_data([image])
 
 
 @pytest.mark.parametrize(
