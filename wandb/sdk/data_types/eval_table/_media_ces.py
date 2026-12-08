@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from wandb import util
 from wandb.errors import UsageError
+from wandb.sdk.data_types import _dtypes
 from wandb.sdk.data_types.audio import Audio
 from wandb.sdk.data_types.base_types.media import Media
 from wandb.sdk.data_types.bokeh import Bokeh
@@ -49,13 +50,34 @@ MediaType = Literal[
     "bokeh-file",
     "object3D-file",
     "molecule-file",
+    "image-list",
 ]
 _MediaFieldSource = Literal["inputs", "outputs"]
 _DIGEST_PATH_LENGTH = 30
 _MediaT = TypeVar("_MediaT", bound=Media)
 
-MediaCellType = MediaType | Literal["image-list"]
 IMAGE_LIST_TYPE: Literal["image-list"] = "image-list"
+
+
+def is_image_list_dtype(dtype: _dtypes.Type, *, allow_inference: bool = False) -> bool:
+    """Match an image-list dtype, including unresolved types during inference."""
+    if isinstance(dtype, _dtypes.UnionType):
+        non_null = [
+            member
+            for member in dtype.params["allowed_types"]
+            if not isinstance(member, _dtypes.NoneType)
+        ]
+        if len(non_null) != 1:
+            return False
+        [dtype] = non_null
+    if allow_inference and isinstance(dtype, _dtypes.UnknownType):
+        return True
+    if not isinstance(dtype, _dtypes.ListType):
+        return False
+    item_type = dtype.params["element_type"]
+    return item_type.name == Image._log_type or (
+        allow_inference and isinstance(item_type, _dtypes.UnknownType)
+    )
 
 
 @dataclass(frozen=True)
@@ -72,7 +94,7 @@ class PreparedMediaCell:
     """
 
     media_json: str
-    media_type: MediaCellType
+    media_type: MediaType
     run_files: tuple[str, ...]
 
 
@@ -177,7 +199,7 @@ def is_supported_wandb_media(value: Any) -> bool:
     return isinstance(value, SUPPORTED_WANDB_MEDIA_TYPES)
 
 
-def media_type(media: Media | list[Image]) -> MediaCellType:
+def media_type(media: Media | list[Image]) -> MediaType:
     """Return the `_type` of the media's W&B media JSON."""
     if isinstance(media, list):
         return IMAGE_LIST_TYPE
@@ -196,36 +218,27 @@ def prepare_media(
     class_label_accumulator: ClassLabelAccumulator | None = None,
 ) -> PreparedMediaCell:
     """Prepare supported media for one EvalTable cell in the active run."""
-    if isinstance(media, list):
+    is_list = isinstance(media, list)
+    if is_list:
         # An unsupported reference drops the entire cell and its overlay labels.
         for image in media:
-            _validate_image_references(image, run)
-        items = []
-        run_files = []
-        for image in media:
-            item, image_files = _prepare_media_file(
-                image, run, field, class_label_accumulator
-            )
-            items.append(item)
-            run_files.extend(image_files)
-        media_json = {"_type": IMAGE_LIST_TYPE, "items": items}
-    else:
-        media_json, run_files = _prepare_media_file(
-            media, run, field, class_label_accumulator
-        )
+            if _committed_artifact_ref_url(image) is None and image._run is not run:
+                _validate_run_file(image)
+            for _, overlay in _image_overlays(image):
+                if overlay._run is not run:
+                    _validate_run_file(overlay)
+
+    run_files: list[str] = []
+    media_items = media if is_list else (media,)
+    items = [
+        _prepare_media_file(item, run, field, class_label_accumulator, run_files)
+        for item in media_items
+    ]
     return _prepared_media_cell(
-        media_json,
+        {"_type": IMAGE_LIST_TYPE, "items": items} if is_list else items[0],
         media_type=media_type(media),
         run_files=tuple(run_files),
     )
-
-
-def _validate_image_references(image: Image, run: Run) -> None:
-    if _committed_artifact_ref_url(image) is None and image._run is not run:
-        _validate_run_file(image)
-    for _, overlay in _image_overlays(image):
-        if overlay._run is not run:
-            _validate_run_file(overlay)
 
 
 def _prepare_media_file(
@@ -233,8 +246,8 @@ def _prepare_media_file(
     run: Run,
     field: EvalTableMediaField,
     class_label_accumulator: ClassLabelAccumulator | None,
-) -> tuple[dict[str, Any], list[str]]:
-    run_files: list[str] = []
+    run_files: list[str],
+) -> dict[str, Any]:
     working_media = (
         _image_for_run(media, run)
         if isinstance(media, Image)
@@ -251,7 +264,7 @@ def _prepare_media_file(
             _prepare_image_overlays(working_media, run, field, class_label_accumulator)
         )
 
-    return working_media.to_json(run), run_files
+    return working_media.to_json(run)
 
 
 def _check_renderable_format(media: Media, path: str) -> None:
@@ -298,7 +311,7 @@ def _prepare_image_overlays(
 def _prepared_media_cell(
     media_json: dict[str, Any],
     *,
-    media_type: MediaCellType,
+    media_type: MediaType,
     run_files: tuple[str, ...],
 ) -> PreparedMediaCell:
     encoded = json.dumps(

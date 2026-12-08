@@ -10,6 +10,7 @@ import wandb
 from wandb.errors import UsageError
 from wandb.proto import wandb_internal_pb2 as pb
 from wandb.sdk.data_types import _dtypes
+from wandb.sdk.data_types.eval_table import _media_ces
 from wandb.sdk.data_types.eval_table._writer import (
     EvalTableWriter,
     WriteResult,
@@ -61,29 +62,6 @@ class _NumberInferredFromNaNs(_dtypes.NumberType):
 
 
 class _CESOptionalColumnType(_dtypes.UnionType):
-    @classmethod
-    def for_dtype(cls, dtype: _dtypes.Type) -> _dtypes.Type:
-        if not isinstance(dtype, _dtypes.UnionType):
-            return dtype
-
-        members = dtype.params["allowed_types"]
-        non_null = [
-            member for member in members if not isinstance(member, _dtypes.NoneType)
-        ]
-        if len(non_null) != 1 or len(members) == 1:
-            return dtype
-
-        [column_type] = non_null
-        if isinstance(column_type, _dtypes.UnknownType):
-            return cls(members)
-        if isinstance(column_type, _dtypes.ListType):
-            element_type = column_type.params["element_type"]
-            if isinstance(element_type, _dtypes.UnknownType) or (
-                element_type.name == wandb.Image._log_type
-            ):
-                return cls(members)
-        return dtype
-
     @override
     def assign(self, py_obj: Any = None) -> _dtypes.UnionType | _dtypes.InvalidType:
         if _is_numpy_nan(py_obj):
@@ -355,7 +333,15 @@ class EvalTable(Table):
             column_type = _dtypes.TypeRegistry.type_from_dtype(dtype)
             if optional:
                 column_type = _dtypes.OptionalType(column_type)
-            return super().cast(col_name, _CESOptionalColumnType.for_dtype(column_type))
+            if (
+                isinstance(column_type, _dtypes.UnionType)
+                and len(column_type.params["allowed_types"]) > 1
+                and _media_ces.is_image_list_dtype(column_type, allow_inference=True)
+            ):
+                column_type = _CESOptionalColumnType(
+                    column_type.params["allowed_types"]
+                )
+            return super().cast(col_name, column_type)
         return super().cast(col_name, dtype, optional=optional)
 
     @override

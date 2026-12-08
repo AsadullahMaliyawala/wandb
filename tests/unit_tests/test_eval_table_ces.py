@@ -741,26 +741,23 @@ def test_ces_eval_table_retains_numpy_nan_validation_for_mixed_union_dtype():
         )
 
 
-def test_ces_eval_table_requires_image_list_dtype_without_any_images(
-    deliver_upload_eval_table, run
-):
-    table = wandb.EvalTable(columns=["images"], data=[[[]]], backend="ces")
-
-    with pytest.raises(UsageError, match="set an explicit image-list dtype"):
-        run.log({"image_lists": table})
-
-    deliver_upload_eval_table.assert_not_called()
-
-
 @pytest.mark.parametrize(
-    "data", [[[[]], [1]], [[1], [[]]]], ids=["list-first", "scalar-first"]
+    ("data", "dtype"),
+    [
+        pytest.param([[[]]], None, id="all-empty"),
+        pytest.param([[[]], [1]], [AnyType()], id="list-first"),
+        pytest.param([[1], [[]]], [AnyType()], id="scalar-first"),
+    ],
 )
-def test_ces_eval_table_rejects_empty_list_mixed_with_scalar(
-    deliver_upload_eval_table, run, data
+def test_ces_eval_table_requires_image_list_dtype_for_untyped_empty_list(
+    deliver_upload_eval_table, run, data, dtype
 ):
-    table = wandb.EvalTable(columns=["value"], data=data, dtype=[AnyType()])
+    table = wandb.EvalTable(columns=["value"], data=data, dtype=dtype)
 
-    with pytest.raises(UsageError, match="empty list.*requires an image-list column"):
+    with pytest.raises(
+        UsageError,
+        match="empty list.*requires an image-list column.*set an explicit image-list dtype",
+    ):
         run.log({"invalid_lists": table})
 
     deliver_upload_eval_table.assert_not_called()
