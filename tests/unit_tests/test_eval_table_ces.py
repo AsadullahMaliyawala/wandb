@@ -619,12 +619,19 @@ def test_ces_eval_table_sends_image_lists_in_order(deliver_upload_eval_table, ru
     run.log({"image_lists": table})
 
     [request] = _sent(deliver_upload_eval_table)
-    assert [
-        (field.source, field.name, field.value_type, field.wandb_media_type)
-        for field in request.dataset_fields
-    ] == [
-        ("input", "images", "json", "image-list"),
-        ("output", "generated", "json", "image-list"),
+    assert list(request.dataset_fields) == [
+        etpb.EvalTableField(
+            source=etpb.EvalTableField.SOURCE_INPUT,
+            name="images",
+            value_type=etpb.EVAL_TABLE_VALUE_TYPE_JSON,
+            wandb_media_type="image-list",
+        ),
+        etpb.EvalTableField(
+            source=etpb.EvalTableField.SOURCE_OUTPUT,
+            name="generated",
+            value_type=etpb.EVAL_TABLE_VALUE_TYPE_JSON,
+            wandb_media_type="image-list",
+        ),
     ]
     empty, populated, null = _rows(request)
     assert empty["input"]["images"] == {"_type": "image-list", "items": []}

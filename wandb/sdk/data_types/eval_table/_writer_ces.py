@@ -87,12 +87,14 @@ class _CESFieldType:
         return result
 
 
-_IMAGE_LIST_FIELD_TYPE = _CESFieldType("json", _media_ces.IMAGE_LIST_TYPE)
+_IMAGE_LIST_FIELD_TYPE = _CESFieldType(
+    pb.EVAL_TABLE_VALUE_TYPE_JSON, _media_ces.IMAGE_LIST_TYPE
+)
 
 
 def _field_type_for_primitive(
     cell: pb.EvalTableValue,
-    observed: PrimitiveValueType | None,
+    observed: _ValueType | None,
     existing: _CESFieldType | None,
 ) -> _CESFieldType | None:
     """Infer the CES field type for a primitive cell.
@@ -103,7 +105,7 @@ def _field_type_for_primitive(
         return None
     if (
         existing == _IMAGE_LIST_FIELD_TYPE
-        and observed == "number"
+        and observed == pb.EVAL_TABLE_VALUE_TYPE_NUMBER
         and cell.WhichOneof("value") is None
     ):
         return None

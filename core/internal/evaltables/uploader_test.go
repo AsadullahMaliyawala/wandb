@@ -1076,7 +1076,12 @@ func TestEncode_RejectsInvalidMedia(t *testing.T) {
 func TestEncode_DeclaresImageListAndDistinguishesEmptyFromNull(t *testing.T) {
 	table, err := encode(t, &spb.EvalTableData{
 		DatasetFields: []*spb.EvalTableField{
-			{Source: "output", Name: "images", ValueType: "json", WandbMediaType: "image-list"},
+			{
+				Source:         spb.EvalTableField_SOURCE_OUTPUT,
+				Name:           "images",
+				ValueType:      spb.EvalTableValueType_EVAL_TABLE_VALUE_TYPE_JSON,
+				WandbMediaType: "image-list",
+			},
 		},
 		Rows: []*spb.EvalTableRow{
 			{Output: values(mediaValue(`{"_type":"image-list","items":[]}`))},
