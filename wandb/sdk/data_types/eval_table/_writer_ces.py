@@ -239,15 +239,18 @@ class CESWriter:
         self,
         *,
         unsupported_media_mode: str = "stub",
+        score_columns: Sequence[str] = (),
     ) -> None:
         self._unsupported_media_mode = unsupported_media_mode
+        self._score_columns = frozenset(score_columns)
         self._bound: _BoundRun | None = None
 
     def validate_cell_value(self, value: Any, column: ColumnKey) -> None:
         """Validate W&B values before the table is bound or written."""
         if _media_ces.is_supported_wandb_media(value):
             return
-        if isinstance(value, WBValue):
+        # Score validation reports the same primitive-only error in both modes.
+        if isinstance(value, WBValue) and str(column) not in self._score_columns:
             self._validate_wandb_value(value, column)
 
     def bind_to_run(self, run: LocalRun, key: str) -> None:

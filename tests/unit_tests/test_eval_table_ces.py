@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import shutil
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from wandb.errors import Error, UnsupportedError, UsageError
 from wandb.proto import wandb_base_pb2 as bpb
 from wandb.proto import wandb_eval_table_pb2 as etpb
 from wandb.proto import wandb_internal_pb2 as pb
+from wandb.sdk.artifacts.artifact_state import ArtifactState
 from wandb.sdk.data_types._dtypes import AnyType
 from wandb.sdk.data_types.base_types.media import Media
 from wandb.sdk.data_types.eval_table import _writer_ces as ces
@@ -1024,6 +1026,56 @@ def test_ces_eval_table_sends_rich_media(
     assert (Path(run.dir) / value["path"]).stat().st_size == value["size"]
 
 
+@pytest.mark.parametrize(
+    ("media_type", "file_name", "content"),
+    [
+        pytest.param(wandb.Molecule, "sample.pdb", "END\n", id="molecule"),
+        pytest.param(
+            wandb.Object3D, "sample.pts.json", "[[0, 1, 2]]", id="point-cloud"
+        ),
+    ],
+)
+@pytest.mark.parametrize("caption", ["example", "", None])
+def test_ces_eval_table_preserves_artifact_media_caption(
+    deliver_upload_eval_table: MagicMock,
+    run: wandb.Run,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    media_type: type[wandb.Molecule | wandb.Object3D],
+    file_name: str,
+    content: str,
+    caption: str | None,
+) -> None:
+    path = tmp_path / file_name
+    path.write_text(content)
+    artifact = wandb.Artifact("sample", type="dataset")
+    artifact.add(media_type(str(path), caption=caption), "media")
+
+    # Preload the artifact files so Artifact.get can run offline.
+    root = tmp_path / "downloaded"
+    for entry in artifact.manifest.entries.values():
+        dest = root / entry.path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        assert entry.local_path is not None
+        shutil.copyfile(entry.local_path, dest)
+    artifact._state = ArtifactState.COMMITTED
+    artifact._id = "YXJ0aWZhY3Q="
+    monkeypatch.setattr(artifact, "_default_root", lambda: str(root))
+
+    media = artifact.get("media")
+    assert isinstance(media, media_type)
+    table = wandb.EvalTable(columns=["media"], data=[[media]], backend="ces")
+    run.log({"eval": table})
+
+    [request] = _sent(deliver_upload_eval_table)
+    [row] = _rows(request)
+    value = row["output"]["media"]
+    assert value["artifact_path"] == artifact.get_entry("media").ref_url()
+    assert value.get("caption") == caption
+    assert ("caption" in value) is (caption is not None)
+    assert not request.upload_media_paths
+
+
 @pytest.mark.parametrize("mode", ["stub", "raise"])
 def test_ces_eval_table_rejects_media_scores(deliver_upload_eval_table, run, mode):
     table = wandb.EvalTable(
@@ -1040,14 +1092,16 @@ def test_ces_eval_table_rejects_media_scores(deliver_upload_eval_table, run, mod
     deliver_upload_eval_table.assert_not_called()
 
 
-def test_ces_eval_table_rejects_histogram_score_in_default_mode(
-    deliver_upload_eval_table: MagicMock, run
+@pytest.mark.parametrize("mode", ["stub", "raise"])
+def test_ces_eval_table_rejects_histogram_score(
+    deliver_upload_eval_table: MagicMock, run: wandb.Run, mode: str
 ) -> None:
     table = wandb.EvalTable(
         output_columns=["answer"],
         score_columns=["feedback"],
         data=[["answer", wandb.Histogram([1, 2, 3])]],
         backend="ces",
+        unsupported_media_mode=mode,
     )
 
     with pytest.raises(UsageError, match="score column 'feedback'.*only primitive"):
